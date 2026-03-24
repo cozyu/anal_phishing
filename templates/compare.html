@@ -1,0 +1,282 @@
+{% extends "base.html" %}
+{% set active_page = "compare" %}
+{% block title %}비교 분석 - PhishGuard{% endblock %}
+
+{% block content %}
+<header>
+    <h1>피싱 사이트 비교 분석</h1>
+    <p class="subtitle">urlscan.io 메타데이터 기반 유사점 비교 분석</p>
+</header>
+
+<div class="tab-row">
+    <button class="tab-btn active" id="tab-file">파일 업로드</button>
+    <button class="tab-btn" id="tab-url">URL 입력</button>
+</div>
+
+<!-- 파일 업로드 모드 -->
+<form id="upload-form">
+    <div class="upload-area">
+        <div class="file-box dropzone" id="dropzone_a">
+            <label>사이트 A (JSON)</label>
+            <input type="file" id="file_a" name="file_a" class="file-hidden">
+            <p class="file-name" id="name_a">파일을 선택하거나 드래그하세요</p>
+        </div>
+        <div class="file-box dropzone" id="dropzone_b">
+            <label>사이트 B (JSON)</label>
+            <input type="file" id="file_b" name="file_b" class="file-hidden">
+            <p class="file-name" id="name_b">파일을 선택하거나 드래그하세요</p>
+        </div>
+    </div>
+    <button type="submit" id="submit-btn" class="btn-primary">비교 분석 시작</button>
+</form>
+
+<!-- URL 입력 모드 -->
+<form id="url-form" class="hidden">
+    <div class="url-input-area">
+        <div class="url-field">
+            <label>사이트 A URL</label>
+            <input type="url" id="url_a" placeholder="https://example.com" required>
+        </div>
+        <div class="url-field">
+            <label>사이트 B URL</label>
+            <input type="url" id="url_b" placeholder="https://example.com" required>
+        </div>
+    </div>
+    <button type="submit" id="url-submit-btn" class="btn-primary">URL 스캔 및 비교 분석</button>
+    <p class="url-note">urlscan.io API로 두 URL을 스캔합니다. 스캔 완료까지 약 30~60초 소요됩니다.</p>
+</form>
+
+<div id="loading" class="hidden">
+    <div class="spinner"></div>
+    <p id="loading-msg">분석 중입니다...</p>
+</div>
+
+<div id="error" class="error-box hidden"></div>
+
+<div id="results" class="hidden">
+    <section class="score-section">
+        <h2>유사도 점수</h2>
+        <div class="score-circle">
+            <span id="score-value">0</span><span class="percent">%</span>
+        </div>
+    </section>
+    <section class="card">
+        <h2>규칙 기반 비교 결과</h2>
+        <div id="rule-results"></div>
+    </section>
+    <section class="card ai-section">
+        <h2>AI 심층 분석 (Gemini)</h2>
+        <div id="ai-results"></div>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// ── 탭 전환 ──
+document.getElementById('tab-file').addEventListener('click', () => {
+    document.getElementById('upload-form').classList.remove('hidden');
+    document.getElementById('url-form').classList.add('hidden');
+    document.getElementById('tab-file').classList.add('active');
+    document.getElementById('tab-url').classList.remove('active');
+});
+document.getElementById('tab-url').addEventListener('click', () => {
+    document.getElementById('upload-form').classList.add('hidden');
+    document.getElementById('url-form').classList.remove('hidden');
+    document.getElementById('tab-url').classList.add('active');
+    document.getElementById('tab-file').classList.remove('active');
+});
+
+// ── URL 모드 ──
+document.getElementById('url-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const urlA = document.getElementById('url_a').value.trim();
+    const urlB = document.getElementById('url_b').value.trim();
+    if (!urlA || !urlB) return;
+
+    document.getElementById('loading').classList.remove('hidden');
+    document.getElementById('loading-msg').textContent = 'urlscan.io에서 두 URL을 스캔 중입니다... (30~60초 소요)';
+    document.getElementById('results').classList.add('hidden');
+    document.getElementById('error').classList.add('hidden');
+    document.getElementById('url-submit-btn').disabled = true;
+
+    try {
+        const resp = await fetch('/api/analyze-url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url_a: urlA, url_b: urlB }),
+        });
+        const data = await resp.json();
+        if (data.error) {
+            document.getElementById('error').textContent = data.error;
+            document.getElementById('error').classList.remove('hidden');
+            return;
+        }
+        renderResults(data);
+        document.getElementById('results').classList.remove('hidden');
+    } catch (err) {
+        document.getElementById('error').textContent = '요청 중 오류: ' + err.message;
+        document.getElementById('error').classList.remove('hidden');
+    } finally {
+        document.getElementById('loading').classList.add('hidden');
+        document.getElementById('url-submit-btn').disabled = false;
+    }
+});
+
+// ── 드래그 앤 드롭 + 파일 선택 ──
+const droppedFiles = { a: null, b: null };
+
+function setupDropzone(zoneId, inputId, nameId, key) {
+    const zone = document.getElementById(zoneId);
+    const input = document.getElementById(inputId);
+    const nameEl = document.getElementById(nameId);
+
+    ['dragenter', 'dragover'].forEach(evt => {
+        zone.addEventListener(evt, e => { e.preventDefault(); zone.classList.add('drag-over'); });
+    });
+    ['dragleave', 'drop'].forEach(evt => {
+        zone.addEventListener(evt, e => { e.preventDefault(); zone.classList.remove('drag-over'); });
+    });
+
+    zone.addEventListener('drop', e => {
+        const file = e.dataTransfer.files[0];
+        if (file) {
+            droppedFiles[key] = file;
+            nameEl.textContent = file.name;
+            nameEl.classList.add('file-selected');
+        }
+    });
+
+    // 영역 클릭 시 파일 선택 다이얼로그 열기
+    zone.addEventListener('click', e => {
+        if (e.target.tagName !== 'INPUT') input.click();
+    });
+
+    input.addEventListener('change', e => {
+        droppedFiles[key] = null;
+        if (e.target.files[0]) {
+            nameEl.textContent = e.target.files[0].name;
+            nameEl.classList.add('file-selected');
+        } else {
+            nameEl.textContent = '파일을 선택하거나 드래그하세요';
+            nameEl.classList.remove('file-selected');
+        }
+    });
+}
+
+setupDropzone('dropzone_a', 'file_a', 'name_a', 'a');
+setupDropzone('dropzone_b', 'file_b', 'name_b', 'b');
+
+document.getElementById('upload-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fileA = droppedFiles.a || document.getElementById('file_a').files[0];
+    const fileB = droppedFiles.b || document.getElementById('file_b').files[0];
+    if (!fileA || !fileB) {
+        document.getElementById('error').textContent = '2개의 파일을 모두 업로드해주세요.';
+        document.getElementById('error').classList.remove('hidden');
+        return;
+    }
+    const form = new FormData();
+    form.append('file_a', fileA);
+    form.append('file_b', fileB);
+
+    document.getElementById('loading').classList.remove('hidden');
+    document.getElementById('loading-msg').textContent = '분석 중입니다... Gemini AI가 심층 분석을 수행하고 있습니다.';
+    document.getElementById('results').classList.add('hidden');
+    document.getElementById('error').classList.add('hidden');
+    document.getElementById('submit-btn').disabled = true;
+
+    try {
+        const resp = await fetch('/api/analyze', { method: 'POST', body: form });
+        const data = await resp.json();
+        if (data.error) {
+            document.getElementById('error').textContent = data.error;
+            document.getElementById('error').classList.remove('hidden');
+            return;
+        }
+        renderResults(data);
+        document.getElementById('results').classList.remove('hidden');
+    } catch (err) {
+        document.getElementById('error').textContent = '요청 중 오류가 발생했습니다: ' + err.message;
+        document.getElementById('error').classList.remove('hidden');
+    } finally {
+        document.getElementById('loading').classList.add('hidden');
+        document.getElementById('submit-btn').disabled = false;
+    }
+});
+
+function renderResults(data) {
+    const rb = data.rule_based;
+    document.getElementById('score-value').textContent = rb.similarity_score;
+    const circle = document.querySelector('.score-circle');
+    circle.className = 'score-circle';
+    if (rb.similarity_score >= 70) circle.classList.add('high');
+    else if (rb.similarity_score >= 40) circle.classList.add('medium');
+    else circle.classList.add('low');
+
+    let html = '<table><thead><tr><th>항목</th><th>사이트 A</th><th>사이트 B</th><th>일치</th></tr></thead><tbody>';
+    const fields = [
+        ['도메인', 'domain'], ['URL 경로', 'url_path_similarity'], ['IP 주소', 'ip'],
+        ['ASN', 'asn'], ['서버', 'server'], ['국가', 'country'], ['페이지 제목', 'title'],
+    ];
+    for (const [label, key] of fields) {
+        const item = rb[key];
+        const match = item.same ? '<span class="match">O</span>' : '<span class="no-match">X</span>';
+        html += `<tr><td>${label}</td><td>${esc(item.a)}</td><td>${esc(item.b)}</td><td>${match}</td></tr>`;
+    }
+    html += '</tbody></table>';
+
+    html += '<h3>공유 리소스</h3><table><thead><tr><th>항목</th><th>개수</th><th>값</th></tr></thead><tbody>';
+    const shared = [
+        ['공유 IP', rb.shared_ips], ['공유 도메인', rb.shared_domains],
+        ['공유 링크 도메인', rb.shared_link_domains], ['공유 리소스 해시', rb.shared_resource_hashes],
+        ['공유 서버', rb.shared_servers],
+    ];
+    for (const [label, item] of shared) {
+        const vals = item.values.length > 10 ? item.values.slice(0, 10).join(', ') + '...' : item.values.join(', ');
+        html += `<tr><td>${label}</td><td>${item.count}</td><td class="mono">${esc(vals) || '-'}</td></tr>`;
+    }
+    html += '</tbody></table>';
+
+    html += '<h3>기술 스택</h3><table><thead><tr><th>사이트 A</th><th>사이트 B</th><th>공유</th></tr></thead><tbody>';
+    html += `<tr><td>${esc(rb.technologies.a.join(', ') || '-')}</td>`;
+    html += `<td>${esc(rb.technologies.b.join(', ') || '-')}</td>`;
+    html += `<td><strong>${esc(rb.technologies.shared.join(', ') || '-')}</strong></td></tr></tbody></table>`;
+
+    html += '<h3>인증서 비교</h3>';
+    const cert = rb.certificates;
+
+    // 인사이트 배지
+    if (cert.both_use_free_cert) {
+        html += '<p><span class="badge-warn">양쪽 모두 무료 인증서 사용</span> 피싱 사이트에서 흔한 패턴입니다.</p>';
+    }
+    if (cert.same_validity_period) {
+        html += `<p><span class="badge-info">동일 유효기간: ${cert.shared_validity_days.join(', ')}일</span> 같은 시기 또는 같은 방식으로 발급받았을 가능성이 있습니다.</p>`;
+    }
+    if (cert.shared_issuers.length > 0) {
+        html += `<p><span class="badge-info">공유 발급자: ${esc(cert.shared_issuers.join(', '))}</span></p>`;
+    }
+    if (cert.shared_subjects.length > 0) {
+        html += `<p>공유 주체: ${esc(cert.shared_subjects.join(', '))}</p>`;
+    }
+
+    // 상세 테이블
+    html += '<table><thead><tr><th>구분</th><th>주체</th><th>발급자</th><th>유효 시작</th><th>유효 종료</th><th>유효기간</th><th>무료</th></tr></thead><tbody>';
+    function certRows(label, certs) {
+        if (!certs || certs.length === 0) {
+            html += `<tr><td>${label}</td><td colspan="6">인증서 정보 없음</td></tr>`;
+            return;
+        }
+        certs.forEach((c, i) => {
+            html += `<tr><td>${i === 0 ? label : ''}</td><td>${esc(c.subject)}</td><td>${esc(c.issuer)}</td><td>${esc(c.valid_from)}</td><td>${esc(c.valid_to)}</td><td>${c.validity_days}일</td><td>${c.is_free ? '<span class="match">Y</span>' : 'N'}</td></tr>`;
+        });
+    }
+    certRows('사이트 A', cert.a);
+    certRows('사이트 B', cert.b);
+    html += '</tbody></table>';
+
+    document.getElementById('rule-results').innerHTML = html;
+    document.getElementById('ai-results').innerHTML = markdownToHtml(data.ai_analysis);
+}
+</script>
+{% endblock %}

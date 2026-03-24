@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% set active_page = "domains" %}
+{% block title %}도메인 모니터링 - PhishGuard{% endblock %}
+
+{% block content %}
+<header>
+    <h1>도메인 등록 모니터링</h1>
+    <p class="subtitle">키워드 기반 신규 도메인 등록현황 조회 (WhoisXML API)</p>
+</header>
+
+<div id="quota-bar" class="quota-bar">
+    <span class="quota-loading">API 쿼터 조회 중...</span>
+</div>
+
+<form id="search-form" class="search-area">
+    <div class="search-row">
+        <input type="text" id="keyword" placeholder="도메인 키워드 입력 (예: naver, samsung, kakao)" required>
+        <button type="submit" id="search-btn" class="btn-primary">조회</button>
+    </div>
+</form>
+
+<div id="loading" class="hidden">
+    <div class="spinner"></div>
+    <p>도메인 등록현황을 조회하고 있습니다...</p>
+</div>
+
+<div id="error" class="error-box hidden"></div>
+
+<div id="results" class="hidden">
+    <section class="card">
+        <h2>조회 결과</h2>
+        <div class="result-summary">
+            <div class="stat-box">
+                <span class="stat-label">검색 키워드</span>
+                <span class="stat-value" id="res-keyword">-</span>
+            </div>
+            <div class="stat-box">
+                <span class="stat-label">조회 기간</span>
+                <span class="stat-value" id="res-period">-</span>
+            </div>
+            <div class="stat-box">
+                <span class="stat-label">총 등록 도메인</span>
+                <span class="stat-value highlight" id="res-total">0</span>
+            </div>
+        </div>
+    </section>
+
+    <section class="card">
+        <h2>도메인 상세 목록 <span class="badge" id="res-showing">0</span></h2>
+        <div class="table-wrap">
+            <table id="domain-table">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>도메인</th>
+                        <th>등록일</th>
+                        <th>만료일</th>
+                        <th>등록기관</th>
+                        <th>국가</th>
+                        <th>네임서버</th>
+                    </tr>
+                </thead>
+                <tbody id="domain-tbody"></tbody>
+            </table>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// 페이지 로드 시 API 쿼터 조회
+(async () => {
+    const bar = document.getElementById('quota-bar');
+    try {
+        const resp = await fetch('/api/quota');
+        const data = await resp.json();
+        if (data.error) {
+            bar.innerHTML = `<span class="quota-error">${esc(data.error)}</span>`;
+            return;
+        }
+        bar.innerHTML = data.quotas.map(q => {
+            const cls = q.credits <= 10 ? 'quota-danger' : q.credits <= 50 ? 'quota-warn' : 'quota-ok';
+            return `<span class="quota-item"><span class="quota-name">${esc(q.name)}</span> <span class="quota-credits ${cls}">${q.credits}</span></span>`;
+        }).join('');
+    } catch (e) {
+        bar.innerHTML = '<span class="quota-error">쿼터 조회 실패</span>';
+    }
+})();
+
+document.getElementById('search-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const keyword = document.getElementById('keyword').value.trim();
+    if (!keyword) return;
+
+    document.getElementById('loading').classList.remove('hidden');
+    document.getElementById('results').classList.add('hidden');
+    document.getElementById('error').classList.add('hidden');
+    document.getElementById('search-btn').disabled = true;
+
+    try {
+        const resp = await fetch('/api/domains', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keyword }),
+        });
+        const data = await resp.json();
+
+        if (data.error) {
+            document.getElementById('error').textContent = data.error;
+            document.getElementById('error').classList.remove('hidden');
+            return;
+        }
+
+        renderDomains(data);
+        document.getElementById('results').classList.remove('hidden');
+    } catch (err) {
+        document.getElementById('error').textContent = '요청 중 오류: ' + err.message;
+        document.getElementById('error').classList.remove('hidden');
+    } finally {
+        document.getElementById('loading').classList.add('hidden');
+        document.getElementById('search-btn').disabled = false;
+    }
+});
+
+function renderDomains(data) {
+    document.getElementById('res-keyword').textContent = data.keyword;
+    document.getElementById('res-period').textContent = data.since_date + ' ~ 현재';
+    document.getElementById('res-total').textContent = data.total_count.toLocaleString();
+    document.getElementById('res-showing').textContent = `상위 ${data.showing}개 표시`;
+
+    const tbody = document.getElementById('domain-tbody');
+    tbody.innerHTML = '';
+
+    if (data.domains.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:2rem;">등록된 도메인이 없습니다.</td></tr>';
+        return;
+    }
+
+    data.domains.forEach((d, i) => {
+        const ns = d.nameservers.length > 0 ? d.nameservers.join(', ') : '-';
+        tbody.innerHTML += `<tr>
+            <td>${i + 1}</td>
+            <td class="domain-name">${esc(d.domain)}</td>
+            <td>${esc(d.created)}</td>
+            <td>${esc(d.expires)}</td>
+            <td>${esc(d.registrar)}</td>
+            <td>${esc(d.country)}</td>
+            <td class="mono">${esc(ns)}</td>
+        </tr>`;
+    });
+}
+</script>
+{% endblock %}

@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% set active_page = "history" %}
+{% block title %}분석 이력 - PhishGuard{% endblock %}
+
+{% block content %}
+<header>
+    <h1>분석 이력</h1>
+    <p class="subtitle">이전 분석 결과를 다시 확인할 수 있습니다</p>
+</header>
+
+<div class="tab-row">
+    <button class="tab-btn active" data-cat="compare">비교 분석</button>
+    <button class="tab-btn" data-cat="domains">도메인 모니터링</button>
+</div>
+
+<div id="history-list" class="card">
+    <div id="history-loading" class="hidden">
+        <div class="spinner"></div>
+    </div>
+    <div id="history-empty" class="hidden" style="text-align:center; padding:2rem; color:#64748b;">
+        저장된 이력이 없습니다.
+    </div>
+    <table id="history-table" class="hidden">
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>제목</th>
+                <th>날짜</th>
+                <th>작업</th>
+            </tr>
+        </thead>
+        <tbody id="history-tbody"></tbody>
+    </table>
+</div>
+
+<!-- 상세 결과 모달 -->
+<div id="detail-overlay" class="overlay hidden">
+    <div class="modal">
+        <div class="modal-header">
+            <h2 id="detail-title">결과 상세</h2>
+            <button id="detail-close" class="modal-close">&times;</button>
+        </div>
+        <div id="detail-body" class="modal-body"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let currentCat = 'compare';
+
+// 탭 전환
+document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentCat = btn.dataset.cat;
+        loadHistory(currentCat);
+    });
+});
+
+// 모달 닫기
+document.getElementById('detail-close').addEventListener('click', () => {
+    document.getElementById('detail-overlay').classList.add('hidden');
+});
+document.getElementById('detail-overlay').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) document.getElementById('detail-overlay').classList.add('hidden');
+});
+
+// 이력 목록 로드
+async function loadHistory(cat) {
+    const tbody = document.getElementById('history-tbody');
+    const table = document.getElementById('history-table');
+    const empty = document.getElementById('history-empty');
+    const loading = document.getElementById('history-loading');
+
+    table.classList.add('hidden');
+    empty.classList.add('hidden');
+    loading.classList.remove('hidden');
+
+    try {
+        const resp = await fetch(`/api/history/${cat}`);
+        const data = await resp.json();
+        loading.classList.add('hidden');
+
+        if (!data.records || data.records.length === 0) {
+            empty.classList.remove('hidden');
+            return;
+        }
+
+        tbody.innerHTML = '';
+        data.records.forEach((r, i) => {
+            const date = new Date(r.created_at).toLocaleString('ko-KR');
+            tbody.innerHTML += `<tr>
+                <td>${i + 1}</td>
+                <td><a href="#" class="history-link" data-id="${esc(r.id)}">${esc(r.title)}</a></td>
+                <td>${esc(date)}</td>
+                <td><button class="btn-delete" data-id="${esc(r.id)}">삭제</button></td>
+            </tr>`;
+        });
+
+        table.classList.remove('hidden');
+
+        // 클릭 이벤트
+        tbody.querySelectorAll('.history-link').forEach(a => {
+            a.addEventListener('click', (e) => { e.preventDefault(); viewRecord(a.dataset.id); });
+        });
+        tbody.querySelectorAll('.btn-delete').forEach(btn => {
+            btn.addEventListener('click', () => deleteRecord(btn.dataset.id));
+        });
+    } catch (err) {
+        loading.classList.add('hidden');
+        empty.textContent = '이력 조회 중 오류: ' + err.message;
+        empty.classList.remove('hidden');
+    }
+}
+
+async function viewRecord(id) {
+    try {
+        const resp = await fetch(`/api/history/${currentCat}/${id}`);
+        const record = await resp.json();
+        if (record.error) return;
+
+        document.getElementById('detail-title').textContent = record.title;
+        const body = document.getElementById('detail-body');
+
+        if (currentCat === 'compare') {
+            body.innerHTML = renderCompareDetail(record.data);
+        } else {
+            body.innerHTML = renderDomainsDetail(record.data);
+        }
+
+        document.getElementById('detail-overlay').classList.remove('hidden');
+    } catch (err) {
+        alert('결과 조회 실패: ' + err.message);
+    }
+}
+
+async function deleteRecord(id) {
+    if (!confirm('삭제하시겠습니까?')) return;
+    await fetch(`/api/history/${currentCat}/${id}`, { method: 'DELETE' });
+    loadHistory(currentCat);
+}
+
+function renderCompareDetail(data) {
+    const rb = data.rule_based;
+    let html = `<div class="score-section"><div class="score-circle ${
+        rb.similarity_score >= 70 ? 'high' : rb.similarity_score >= 40 ? 'medium' : 'low'
+    }"><span style="font-size:2rem;font-weight:700">${rb.similarity_score}</span><span class="percent">%</span></div></div>`;
+
+    html += '<table><thead><tr><th>항목</th><th>사이트 A</th><th>사이트 B</th><th>일치</th></tr></thead><tbody>';
+    const fields = [['도메인','domain'],['URL 경로','url_path_similarity'],['IP','ip'],['ASN','asn'],['서버','server'],['국가','country'],['제목','title']];
+    for (const [label, key] of fields) {
+        const item = rb[key];
+        const match = item.same ? '<span class="match">O</span>' : '<span class="no-match">X</span>';
+        html += `<tr><td>${label}</td><td>${esc(item.a)}</td><td>${esc(item.b)}</td><td>${match}</td></tr>`;
+    }
+    html += '</tbody></table>';
+
+    if (data.ai_analysis) {
+        html += '<h3 style="margin-top:1.5rem">AI 분석</h3><div class="ai-section">' + markdownToHtml(data.ai_analysis) + '</div>';
+    }
+    return html;
+}
+
+function renderDomainsDetail(data) {
+    let html = `<p><strong>키워드:</strong> ${esc(data.keyword)} | <strong>기간:</strong> ${esc(data.since_date)} ~ 현재 | <strong>총:</strong> ${data.total_count}건</p>`;
+    html += '<table><thead><tr><th>#</th><th>도메인</th><th>등록일</th><th>만료일</th><th>등록기관</th><th>국가</th></tr></thead><tbody>';
+    (data.domains || []).forEach((d, i) => {
+        html += `<tr><td>${i+1}</td><td class="domain-name">${esc(d.domain)}</td><td>${esc(d.created)}</td><td>${esc(d.expires)}</td><td>${esc(d.registrar)}</td><td>${esc(d.country)}</td></tr>`;
+    });
+    html += '</tbody></table>';
+    return html;
+}
+
+// 페이지 로드 시 기본 탭 로드
+loadHistory('compare');
+</script>
+{% endblock %}
